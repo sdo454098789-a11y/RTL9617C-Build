@@ -1,56 +1,29 @@
 #!/bin/bash
 #
-# https://github.com/P3TERX/Actions-OpenWrt
-# File name: diy-part2.sh
-# Description: OpenWrt DIY script part 2 (After Update feeds)
-#
-# Copyright (c) 2019-2024 P3TERX <https://p3terx.com>
-#
-# This is free software, licensed under the MIT License.
-# See /LICENSE for more information.
-#
+# OpenWrt DIY script part 2 (After Update feeds)
+# 用 hzdrro 的 rtl9617c-fxs（含 SIP 语音）替换 feed 中默认的 crysister 子模块
+set -euo pipefail
 
-# Modify default IP
-#sed -i 's/192.168.1.1/192.168.50.5/g' package/base-files/files/bin/config_generate
+FXS_REPO="https://github.com/hzdrro/rtl9617c-fxs.git"
+# 固定到 2026-12-19 的提交（add lightweight SIP daemon and share H.248 media engine）
+# 以后想追新：改成 main 分支，或在 GitHub 上查新 commit 替换这一行
+FXS_COMMIT="7af6754ac82d7d6ac6450b0649eced6e354dc89e"
+FXS_DIR="feeds/rtl9617c/rtl9617c-fxs"
 
-# Modify default theme
-#sed -i 's/luci-theme-bootstrap/luci-theme-argon/g' feeds/luci/collections/luci/Makefile
+# 1) 删除旧的 fxs 子模块目录，换成 hzdrro 仓库（保持同级目录结构，SIP 包要引用 ../rtl9617c-fxs-h248/src）
+rm -rf "$FXS_DIR"
+git init -q "$FXS_DIR"
+git -C "$FXS_DIR" remote add origin "$FXS_REPO"
+git -C "$FXS_DIR" fetch --depth 1 origin "$FXS_COMMIT"
+git -C "$FXS_DIR" checkout -q FETCH_HEAD
 
-# Modify hostname
-#sed -i 's/OpenWrt/P3TERX-Router/g' package/base-files/files/bin/config_generate
-# ============================================================
-# v2：把 hzdrro 的 FXS 源（含 SIP）真正接进固件
-# ============================================================
-# 1) 用含 SIP 的分支替换上游 FXS 子模块
-rm -rf feeds/rtl9617c/rtl9617c-fxs
-git clone --depth 1 https://github.com/hzdrro/rtl9617c-fxs feeds/rtl9617c/rtl9617c-fxs \
-	|| { echo "!! 克隆 hzdrro 源失败"; exit 1; }
+# 2) 只重建 rtl9617c 这个 feed 的索引（让新增的 rtl9617c-fxs-sip 被扫描到）
+./scripts/feeds update -i rtl9617c
 
-# 2) 直接建软链把新包挂进来（不用 feeds install，它对新增目录不可靠）
-mkdir -p package/feeds/rtl9617c
-ln -sfn ../../../feeds/rtl9617c/rtl9617c-fxs/rtl9617c-fxs-sip \
-	package/feeds/rtl9617c/rtl9617c-fxs-sip
-ls -l package/feeds/rtl9617c/rtl9617c-fxs-sip/Makefile \
-	|| { echo "!! SIP 包没挂上"; exit 1; }
+# 3) 重新安装该 feed 的包（已有的会跳过，新增的会创建符号链接）
+./scripts/feeds install -a -p rtl9617c
 
-# 3) 写进 .config
-{
-	echo 'CONFIG_PACKAGE_rtl9617c-fxs-sip=y'
-	echo 'CONFIG_PACKAGE_luci-app-rtl9617c-fxs=y'
-	echo 'CONFIG_PACKAGE_luci-i18n-rtl9617c-fxs-zh-cn=y'
-} >> .config
-
-# 4) 兜底：把两个包追加进 FXS 机型默认包列表，保证真的装进 rootfs
-sed -i 's#audio-support kmod-rtl9617c-fxs rtl9617c-fxs-tools#audio-support kmod-rtl9617c-fxs rtl9617c-fxs-tools rtl9617c-fxs-sip luci-app-rtl9617c-fxs#' \
-	target/linux/rtl9617c/image/Makefile
-grep -n "RTL9617C_FXS_PACKAGES" -A2 target/linux/rtl9617c/image/Makefile
-
-# 5) 立即 defconfig 自检：没生效就让构建当场失败，不用等一个半小时
-make defconfig >/dev/null 2>&1 || true
-for s in CONFIG_PACKAGE_rtl9617c-fxs-sip CONFIG_PACKAGE_luci-app-rtl9617c-fxs; do
-	if grep -q "^$s=[ym]" .config; then
-		echo "OK: $s"
-	else
-		echo "!! 失败: $s 未生效"; exit 1
-	fi
-done
+# 4) 自检：没准备好就直接失败，避免白跑一两个小时的编译
+test -f feeds/rtl9617c/rtl9617c-fxs/rtl9617c-fxs-sip/Makefile
+test -L package/feeds/rtl9617c/rtl9617c-fxs-sip
+echo "== FXS + SIP feed is ready =="
