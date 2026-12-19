@@ -19,21 +19,38 @@
 # Modify hostname
 #sed -i 's/OpenWrt/P3TERX-Router/g' package/base-files/files/bin/config_generate
 # ============================================================
-# 用 hzdrro 的 FXS 分支替换上游子模块
-# 该分支含 PR#1 的 SIP 守护进程（commit 7af6754）
+# v2：把 hzdrro 的 FXS 源（含 SIP）真正接进固件
 # ============================================================
+# 1) 用含 SIP 的分支替换上游 FXS 子模块
 rm -rf feeds/rtl9617c/rtl9617c-fxs
-git clone --depth 1 https://github.com/hzdrro/rtl9617c-fxs feeds/rtl9617c/rtl9617c-fxs
+git clone --depth 1 https://github.com/hzdrro/rtl9617c-fxs feeds/rtl9617c/rtl9617c-fxs \
+	|| { echo "!! 克隆 hzdrro 源失败"; exit 1; }
 
-# 为该 feed 里新增的 SIP 包建立菜单软链接（少了这步 menuconfig 里看不到它）
-./scripts/feeds install -p rtl9617c rtl9617c-fxs-sip
+# 2) 直接建软链把新包挂进来（不用 feeds install，它对新增目录不可靠）
+mkdir -p package/feeds/rtl9617c
+ln -sfn ../../../feeds/rtl9617c/rtl9617c-fxs/rtl9617c-fxs-sip \
+	package/feeds/rtl9617c/rtl9617c-fxs-sip
+ls -l package/feeds/rtl9617c/rtl9617c-fxs-sip/Makefile \
+	|| { echo "!! SIP 包没挂上"; exit 1; }
 
-# ============================================================
-# 把 SIP 电话 + FXS 管理页勾进固件
-# 必须在 make defconfig 之前写入 .config，脚本顺序已保证这一点
-# ============================================================
+# 3) 写进 .config
 {
-  echo 'CONFIG_PACKAGE_rtl9617c-fxs-sip=y'
-  echo 'CONFIG_PACKAGE_luci-app-rtl9617c-fxs=y'
-  echo 'CONFIG_PACKAGE_luci-i18n-rtl9617c-fxs-zh-cn=y'
+	echo 'CONFIG_PACKAGE_rtl9617c-fxs-sip=y'
+	echo 'CONFIG_PACKAGE_luci-app-rtl9617c-fxs=y'
+	echo 'CONFIG_PACKAGE_luci-i18n-rtl9617c-fxs-zh-cn=y'
 } >> .config
+
+# 4) 兜底：把两个包追加进 FXS 机型默认包列表，保证真的装进 rootfs
+sed -i 's#audio-support kmod-rtl9617c-fxs rtl9617c-fxs-tools#audio-support kmod-rtl9617c-fxs rtl9617c-fxs-tools rtl9617c-fxs-sip luci-app-rtl9617c-fxs#' \
+	target/linux/rtl9617c/image/Makefile
+grep -n "RTL9617C_FXS_PACKAGES" -A2 target/linux/rtl9617c/image/Makefile
+
+# 5) 立即 defconfig 自检：没生效就让构建当场失败，不用等一个半小时
+make defconfig >/dev/null 2>&1 || true
+for s in CONFIG_PACKAGE_rtl9617c-fxs-sip CONFIG_PACKAGE_luci-app-rtl9617c-fxs; do
+	if grep -q "^$s=[ym]" .config; then
+		echo "OK: $s"
+	else
+		echo "!! 失败: $s 未生效"; exit 1
+	fi
+done
